@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>NEON DRIFT — a tiny browser game</title>
+<style>
+  html,body{margin:0;height:100%;background:#05060f;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,Menlo,Consolas,monospace;color:#cfe9ff;overflow:hidden}
+  #wrap{position:relative}
+  canvas{display:block;border-radius:14px;box-shadow:0 0 60px rgba(0,229,255,.25),0 0 120px rgba(255,45,149,.18);background:#070818}
+  #hint{position:absolute;left:0;right:0;bottom:-34px;text-align:center;font-size:13px;opacity:.75}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="540" height="960"></canvas>
+  <div id="hint">move: mouse / touch / ← → &nbsp;·&nbsp; catch blooms, dodge shards</div>
+</div>
+<script>
+"use strict";
+// NEON DRIFT — one-button arcade. Dodge the magenta shards, catch the blooms.
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const W = 540, H = 960;
+const demo = new URLSearchParams(location.search).get("demo") === "1";
+
+let rngState = 1234567;
+function rnd(){ rngState = (rngState * 1664525 + 1013904223) >>> 0; return rngState / 4294967296; }
+
+const player = { x: W/2, y: H - 170, r: 16, vx: 0, target: W/2 };
+let shards = [], blooms = [], parts = [], pops = [], stars = [];
+let score = 0, combo = 0, bestCombo = 0, lives = 3, frame = 0, shake = 0, flash = 0;
+let state = "play", stateT = 0, spawnT = 0, bloomT = 40, idleT = 0, autopilot = demo;
+
+for (let i = 0; i < 90; i++) stars.push({ x: rnd()*W, y: rnd()*H, s: .4 + rnd()*1.6, v: .4 + rnd()*1.8 });
+
+function reset(){
+  shards = []; blooms = []; parts = []; pops = [];
+  score = 0; combo = 0; bestCombo = 0; lives = 3; frame = 0;
+  player.x = W/2; player.target = W/2; state = "play"; stateT = 0; spawnT = 0; bloomT = 50;
+}
+
+function burst(x, y, color, n, spd){
+  for (let i = 0; i < n; i++){
+    const a = rnd() * Math.PI * 2, v = (0.4 + rnd()) * spd;
+    parts.push({ x, y, vx: Math.cos(a)*v, vy: Math.sin(a)*v - 1, life: 22 + rnd()*26, max: 48, color, r: 1.5 + rnd()*3 });
+  }
+}
+function pop(x, y, text, color){ pops.push({ x, y, text, color, t: 0 }); }
+
+function spawnShard(){
+  const x = 30 + rnd() * (W - 60);
+  shards.push({ x, y: -30, vy: 3.4 + rnd()*2.6 + frame*0.0006, rot: rnd()*6.28, vr: (rnd()-.5)*.12, r: 15 + rnd()*7, counted: false });
+}
+function spawnBloom(){
+  blooms.push({ x: 40 + rnd()*(W-80), y: -30, vy: 2.1 + rnd()*1.1, r: 13, ph: rnd()*6.28 });
+}
+
+function steer(){
+  // Autopilot: drift toward the nearest bloom, veer away from shards about to hit.
+  let tx = W/2 + Math.sin(frame * 0.011) * 120;
+  let bd = 1e9;
+  for (const b of blooms){ const d = Math.abs(b.x - player.x) + Math.abs(b.y - player.y) * .3; if (d < bd){ bd = d; tx = b.x; } }
+  for (const s of shards){
+    const dy = player.y - s.y;
+    if (dy > 0 && dy < 190 && Math.abs(s.x - player.x) < 78) tx = player.x + (player.x < s.x ? -150 : 150);
+  }
+  player.target = Math.max(28, Math.min(W-28, tx));
+}
+
+function step(){
+  frame++; stateT++;
+  if (state === "over"){ if (stateT > 150 && autopilot) reset(); return; }
+
+  if (autopilot || idleT > 240) steer();
+  player.x += (player.target - player.x) * 0.16;
+  player.y = H - 170 + Math.sin(frame * 0.05) * 5;
+
+  spawnT--; if (spawnT <= 0){ spawnShard(); spawnT = Math.max(16, 34 - frame * 0.008); }
+  bloomT--; if (bloomT <= 0){ spawnBloom(); bloomT = 70 + rnd()*60; }
+
+  for (const s of shards){
+    s.y += s.vy; s.rot += s.vr;
+    const dx = s.x - player.x, dy = s.y - player.y, d = Math.hypot(dx, dy);
+    if (d < s.r + player.r - 2){
+      lives--; combo = 0; shake = 16; flash = 10;
+      burst(player.x, player.y, "#ff2d95", 26, 5);
+      pop(player.x, player.y - 40, "OUCH!", "#ff5ea8");
+      s.y = H + 99;
+      if (lives <= 0){ state = "over"; stateT = 0; burst(player.x, player.y, "#00e5ff", 60, 7); }
+    } else if (!s.counted && s.y > player.y + 6){
+      s.counted = true;
+      if (Math.abs(dx) < 62){ score += 5; combo++; pop(player.x, player.y - 42, "NEAR MISS +5", "#ffe45e"); burst(player.x, player.y, "#ffe45e", 8, 3); }
+      else score += 1;
+    }
+  }
+  shards = shards.filter(s => s.y < H + 60);
+
+  for (const b of blooms){
+    b.y += b.vy; b.ph += .08;
+    const d = Math.hypot(b.x - player.x, b.y - player.y);
+    if (d < b.r + player.r + 4){
+      combo++; bestCombo = Math.max(bestCombo, combo);
+      const pts = 10 * Math.min(combo, 8); score += pts;
+      burst(b.x, b.y, "#3dffc8", 20, 4.5);
+      pop(b.x, b.y - 24, "+" + pts, "#3dffc8");
+      b.y = H + 99;
+    }
+  }
+  blooms = blooms.filter(b => b.y < H + 50);
+
+  for (const p of parts){ p.x += p.vx; p.y += p.vy; p.vy += .06; p.life--; }
+  parts = parts.filter(p => p.life > 0);
+  for (const p of pops){ p.y -= .9; p.t++; }
+  pops = pops.filter(p => p.t < 55);
+  for (const st of stars){ st.y += st.v; if (st.y > H){ st.y = -2; st.x = rnd()*W; } }
+  if (shake > 0) shake--; if (flash > 0) flash--;
+}
+
+function glowCircle(x, y, r, color){
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
+  g.addColorStop(0, color); g.addColorStop(.35, color + "55"); g.addColorStop(1, color + "00");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r * 2.6, 0, 6.29); ctx.fill();
+}
+
+function draw(){
+  ctx.save();
+  if (shake > 0) ctx.translate((rnd()-.5)*shake, (rnd()-.5)*shake);
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#0a0b26"); bg.addColorStop(.55, "#070818"); bg.addColorStop(1, "#12071f");
+  ctx.fillStyle = bg; ctx.fillRect(-20, -20, W+40, H+40);
+
+  ctx.fillStyle = "#9fd8ff";
+  for (const st of stars){ ctx.globalAlpha = .35 + st.s * .3; ctx.fillRect(st.x, st.y, st.s, st.s); }
+  ctx.globalAlpha = 1;
+
+  // blooms: glowing petals
+  for (const b of blooms){
+    glowCircle(b.x, b.y, b.r, "#3dffc8");
+    ctx.fillStyle = "#b8ffe9";
+    for (let i = 0; i < 5; i++){
+      const a = b.ph + i * 1.2566;
+      ctx.beginPath(); ctx.arc(b.x + Math.cos(a)*b.r*.62, b.y + Math.sin(a)*b.r*.62, b.r*.42, 0, 6.29); ctx.fill();
+    }
+    ctx.fillStyle = "#fff7ae"; ctx.beginPath(); ctx.arc(b.x, b.y, b.r*.4, 0, 6.29); ctx.fill();
+  }
+
+  // shards: magenta triangles
+  for (const s of shards){
+    glowCircle(s.x, s.y, s.r, "#ff2d95");
+    ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.rot);
+    ctx.fillStyle = "#ff2d95";
+    ctx.beginPath(); ctx.moveTo(0, s.r); ctx.lineTo(-s.r*.8, -s.r*.7); ctx.lineTo(s.r*.8, -s.r*.7); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#ffd3e8";
+    ctx.beginPath(); ctx.moveTo(0, s.r*.45); ctx.lineTo(-s.r*.34, -s.r*.3); ctx.lineTo(s.r*.34, -s.r*.3); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // particles
+  for (const p of parts){ ctx.globalAlpha = Math.max(0, p.life / p.max); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.fill(); }
+  ctx.globalAlpha = 1;
+
+  // player orb + trail
+  if (state === "play"){
+    glowCircle(player.x, player.y, player.r, "#00e5ff");
+    ctx.fillStyle = "#e8fbff"; ctx.beginPath(); ctx.arc(player.x, player.y, player.r * .62, 0, 6.29); ctx.fill();
+    ctx.fillStyle = "#00e5ff"; ctx.beginPath(); ctx.arc(player.x, player.y, player.r * .34, 0, 6.29); ctx.fill();
+  }
+
+  // popups
+  ctx.textAlign = "center"; ctx.font = "bold 21px ui-monospace,monospace";
+  for (const p of pops){ ctx.globalAlpha = 1 - p.t / 55; ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y); }
+  ctx.globalAlpha = 1;
+
+  // HUD
+  ctx.textAlign = "left"; ctx.fillStyle = "#cfe9ff"; ctx.font = "bold 26px ui-monospace,monospace";
+  ctx.fillText("SCORE " + score, 18, 40);
+  ctx.textAlign = "right"; ctx.fillStyle = "#ffe45e";
+  ctx.fillText(combo > 1 ? "COMBO x" + combo : "", W - 18, 40);
+  ctx.textAlign = "left"; ctx.font = "bold 17px ui-monospace,monospace"; ctx.fillStyle = "#ff8fc0";
+  ctx.fillText("♥".repeat(Math.max(0, lives)), 18, 68);
+
+  if (state === "over"){
+    ctx.fillStyle = "rgba(4,4,16,.72)"; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "center"; ctx.fillStyle = "#00e5ff"; ctx.font = "bold 54px ui-monospace,monospace";
+    ctx.fillText("GAME OVER", W/2, H/2 - 30);
+    ctx.fillStyle = "#cfe9ff"; ctx.font = "bold 26px ui-monospace,monospace";
+    ctx.fillText("SCORE " + score + "   BEST COMBO x" + bestCombo, W/2, H/2 + 22);
+    ctx.fillStyle = "#ffe45e"; ctx.font = "bold 20px ui-monospace,monospace";
+    ctx.fillText(autopilot ? "RESTARTING…" : "CLICK TO PLAY AGAIN", W/2, H/2 + 66);
+  }
+  if (flash > 0){ ctx.fillStyle = "rgba(255,45,149," + (flash * .03) + ")"; ctx.fillRect(0, 0, W, H); }
+  ctx.restore();
+}
+
+function loop(){ step(); draw(); requestAnimationFrame(loop); }
+
+function pointTo(cx){ const r = cv.getBoundingClientRect(); player.target = (cx - r.left) * (W / r.width); idleT = 0; autopilot = demo; }
+cv.addEventListener("pointermove", e => pointTo(e.clientX));
+cv.addEventListener("pointerdown", e => { pointTo(e.clientX); if (state === "over" && !autopilot) reset(); });
+addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft"){ player.target = Math.max(28, player.target - 46); idleT = 0; }
+  if (e.key === "ArrowRight"){ player.target = Math.min(W-28, player.target + 46); idleT = 0; }
+  if (e.key === " " && state === "over") reset();
+});
+setInterval(() => idleT++, 100);
+reset(); loop();
+</script>
+</body>
+</html>
